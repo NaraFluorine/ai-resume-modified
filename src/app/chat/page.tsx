@@ -1,0 +1,900 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+import { useDemoVip } from "@/lib/demo-vip";
+import {
+  AI_MODELS,
+  AIModel,
+  DEFAULT_AI_MODEL,
+  isAIModel,
+} from "@/lib/chat/models";
+
+type ChatRole = "user" | "assistant";
+
+type Message = {
+  id: string;
+  role: ChatRole;
+  content: string;
+  sortOrder: number;
+};
+
+type Conversation = {
+  id: string;
+  title: string | null;
+  updatedAt: string;
+  meta: Record<string, unknown> | null;
+};
+
+type ConversationReport = {
+  score?: string | number;
+  improvements?: string;
+};
+
+const NEW_CHAT_TITLE = "新对话";
+
+function getModelFromMeta(meta: Record<string, unknown> | null | undefined) {
+  const value = meta?.preferredModel;
+  return typeof value === "string" && isAIModel(value)
+    ? value
+    : DEFAULT_AI_MODEL;
+}
+
+function buildConversationTitle(text: string) {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) return NEW_CHAT_TITLE;
+  return normalized.length > 28 ? `${normalized.slice(0, 28)}...` : normalized;
+}
+
+function toConversation(row: {
+  id: string;
+  title: string | null;
+  updated_at: string;
+  meta: Record<string, unknown> | null;
+}): Conversation {
+  return {
+    id: row.id,
+    title: row.title,
+    updatedAt: row.updated_at,
+    meta: row.meta,
+  };
+}
+
+function toMessage(row: {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  sort_order: number;
+}): Message | null {
+  if (row.role !== "user" && row.role !== "assistant") {
+    return null;
+  }
+  return {
+    id: row.id,
+    role: row.role,
+    content: row.content ?? "",
+    sortOrder: row.sort_order ?? 0,
+  };
+}
+
+export default function ChatPage() {
+  const supabase = useMemo(() => createBrowserSupabaseClient(), []);
+  const messageListRef = useRef<HTMLElement | null>(null);
+
+  const [userId, setUserId] = useState("");
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState("");
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [model, setModel] = useState<AIModel>(DEFAULT_AI_MODEL);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [initializing, setInitializing] = useState(true);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [editingConversationId, setEditingConversationId] = useState("");
+  const [editingTitle, setEditingTitle] = useState("");
+  const [savingRename, setSavingRename] = useState(false);
+  const [error, setError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
+  const [realVip, setRealVip] = useState(false);
+  const { demoVipEnabled } = useDemoVip();
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const hasVipAccess = realVip || demoVipEnabled;
+
+  const activeConversation = useMemo(
+    () => conversations.find((item) => item.id === activeConversationId) ?? null,
+    [activeConversationId, conversations],
+  );
+
+  const canSend = useMemo(
+    () =>
+      input.trim().length > 0 &&
+      !loading &&
+      !loadingMessages &&
+      activeConversationId.length > 0,
+    [activeConversationId, input, loading, loadingMessages],
+  );
+
+  const upsertConversation = useCallback((conversation: Conversation) => {
+    setConversations((prev) => {
+      const next = [conversation, ...prev.filter((item) => item.id !== conversation.id)];
+      next.sort(
+        (a, b) =>
+          new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+      );
+      return next;
+    });
+  }, []);
+
+  const loadMessages = useCallback(async (conversationId: string) => {
+    setLoadingMessages(true);
+    try {
+      const { data, error: messageError } = await supabase
+        .from("messages")
+        .select("id, role, content, sort_order, created_at")
+        .eq("conversation_id", conversationId)
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true });
+
+      if (messageError) {
+        throw messageError;
+      }
+
+      const nextMessages = ((data ?? []) as Array<{
+        id: string;
+        role: "user" | "assistant" | "system";
+        content: string;
+        sort_order: number;
+      }>)
+        .map(toMessage)
+        .filter((item): item is Message => item !== null);
+
+      setMessages(nextMessages);
+    } finally {
+      setLoadingMessages(false);
+    }
+  }, [supabase]);
+
+  const createConversation = useCallback(async (uid: string, nextModel: AIModel) => {
+    const now = new Date().toISOString();
+    const { data, error: createError } = await supabase
+      .from("conversations")
+      .insert({
+        user_id: uid,
+        title: NEW_CHAT_TITLE,
+        meta: { preferredModel: nextModel },
+        updated_at: now,
+      })
+      .select("id, title, updated_at, meta")
+      .single();
+
+    if (createError) throw createError;
+
+    const conversation = toConversation(
+      data as {
+        id: string;
+        title: string | null;
+        updated_at: string;
+        meta: Record<string, unknown> | null;
+      },
+    );
+    upsertConversation(conversation);
+    setActiveConversationId(conversation.id);
+    setMessages([]);
+    setModel(getModelFromMeta(conversation.meta));
+    return conversation;
+  }, [supabase, upsertConversation]);
+
+  const switchConversation = useCallback(async (conversation: Conversation) => {
+    setError("");
+    setActiveConversationId(conversation.id);
+    setModel(getModelFromMeta(conversation.meta));
+    await loadMessages(conversation.id);
+  }, [loadMessages]);
+
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canSend) return;
+
+    setError("");
+    const userText = input.trim();
+    const nextRequestMessages = [
+      ...messages.map((item) => ({ role: item.role, content: item.content })),
+      { role: "user" as const, content: userText },
+    ];
+
+    setInput("");
+    setLoading(true);
+
+    try {
+      const userSortOrder = messages.length;
+      const { data: userMessageData, error: userInsertError } = await supabase
+        .from("messages")
+        .insert({
+          conversation_id: activeConversationId,
+          role: "user",
+          content: userText,
+          sort_order: userSortOrder,
+          metadata: { model },
+        })
+        .select("id, role, content, sort_order")
+        .single();
+
+      if (userInsertError) {
+        throw userInsertError;
+      }
+
+      const userMessage = toMessage(
+        userMessageData as {
+          id: string;
+          role: "user" | "assistant" | "system";
+          content: string;
+          sort_order: number;
+        },
+      );
+      if (!userMessage) {
+        throw new Error("用户消息写入失败");
+      }
+      setMessages((prev) => [...prev, userMessage]);
+
+      const updatedAt = new Date().toISOString();
+      const shouldRename =
+        (!activeConversation?.title || activeConversation.title === NEW_CHAT_TITLE) &&
+        activeConversation?.meta?.manuallyRenamed !== true;
+      const nextTitle = shouldRename
+        ? buildConversationTitle(userText)
+        : activeConversation.title;
+
+      const { data: touchedConversation, error: touchError } = await supabase
+        .from("conversations")
+        .update({
+          title: nextTitle,
+          meta: { ...(activeConversation?.meta ?? {}), preferredModel: model },
+          updated_at: updatedAt,
+        })
+        .eq("id", activeConversationId)
+        .select("id, title, updated_at, meta")
+        .single();
+
+      if (!touchError && touchedConversation) {
+        upsertConversation(
+          toConversation(
+            touchedConversation as {
+              id: string;
+              title: string | null;
+              updated_at: string;
+              meta: Record<string, unknown> | null;
+            },
+          ),
+        );
+      }
+
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-demo-vip": demoVipEnabled ? "1" : "0",
+        },
+        body: JSON.stringify({ messages: nextRequestMessages, model }),
+      });
+
+      const data = (await response.json()) as { reply?: string; error?: string };
+      if (!response.ok || !data.reply) {
+        throw new Error(data.error || "AI 返回异常");
+      }
+
+      const { data: assistantMessageData, error: assistantInsertError } =
+        await supabase
+          .from("messages")
+          .insert({
+            conversation_id: activeConversationId,
+            role: "assistant",
+            content: data.reply,
+            sort_order: userSortOrder + 1,
+            metadata: { model },
+          })
+          .select("id, role, content, sort_order")
+          .single();
+
+      if (assistantInsertError) {
+        throw assistantInsertError;
+      }
+
+      const assistantMessage = toMessage(
+        assistantMessageData as {
+          id: string;
+          role: "user" | "assistant" | "system";
+          content: string;
+          sort_order: number;
+        },
+      );
+      if (!assistantMessage) {
+        throw new Error("AI 消息写入失败");
+      }
+      setMessages((prev) => [...prev, assistantMessage]);
+
+      const { data: touchedAfterReply } = await supabase
+        .from("conversations")
+        .update({ updated_at: new Date().toISOString() })
+        .eq("id", activeConversationId)
+        .select("id, title, updated_at, meta")
+        .single();
+
+      if (touchedAfterReply) {
+        upsertConversation(
+          toConversation(
+            touchedAfterReply as {
+              id: string;
+              title: string | null;
+              updated_at: string;
+              meta: Record<string, unknown> | null;
+            },
+          ),
+        );
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "请求失败，请稍后重试";
+      setError(message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const createNewConversation = async () => {
+    if (!userId) return;
+    setError("");
+    try {
+      await createConversation(userId, model);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "创建会话失败");
+    }
+  };
+
+  const deleteConversation = async (conversationId: string) => {
+    setError("");
+    try {
+      const { error: deleteError } = await supabase
+        .from("conversations")
+        .delete()
+        .eq("id", conversationId);
+
+      if (deleteError) {
+        throw deleteError;
+      }
+
+      const remaining = conversations.filter((item) => item.id !== conversationId);
+      setConversations(remaining);
+
+      if (activeConversationId !== conversationId) return;
+
+      if (remaining.length > 0) {
+        await switchConversation(remaining[0]);
+        return;
+      }
+
+      if (userId) {
+        await createConversation(userId, model);
+      } else {
+        setActiveConversationId("");
+        setMessages([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除会话失败");
+    }
+  };
+
+  const clearCurrentMessages = async () => {
+    if (!activeConversationId) return;
+    setError("");
+    try {
+      const { error: deleteError } = await supabase
+        .from("messages")
+        .delete()
+        .eq("conversation_id", activeConversationId);
+      if (deleteError) throw deleteError;
+
+      setMessages([]);
+      const { data } = await supabase
+        .from("conversations")
+        .update({
+          title: NEW_CHAT_TITLE,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", activeConversationId)
+        .select("id, title, updated_at, meta")
+        .single();
+      if (data) {
+        upsertConversation(
+          toConversation(
+            data as {
+              id: string;
+              title: string | null;
+              updated_at: string;
+              meta: Record<string, unknown> | null;
+            },
+          ),
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "清空当前会话失败");
+    }
+  };
+
+  const analyzeConversation = async () => {
+    if (!activeConversationId || messages.length < 2) return;
+    setError("");
+    setIsAnalyzing(true);
+    try {
+      const res = await fetch("/api/chat/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages, model }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "生成报告失败");
+
+      const newMeta = { ...(activeConversation?.meta || {}), report: data };
+
+      const { data: updatedConv, error: updateError } = await supabase
+        .from("conversations")
+        .update({
+          meta: newMeta,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", activeConversationId)
+        .select("id, title, updated_at, meta")
+        .single();
+
+      if (updateError) throw updateError;
+      if (updatedConv) {
+        upsertConversation(
+          toConversation(
+            updatedConv as {
+              id: string;
+              title: string | null;
+              updated_at: string;
+              meta: Record<string, unknown> | null;
+            },
+          ),
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "分析请求异常");
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const onModelChange = async (nextModel: AIModel) => {
+    setModel(nextModel);
+    if (!activeConversationId) return;
+    const now = new Date().toISOString();
+    const { data, error: updateError } = await supabase
+      .from("conversations")
+      .update({
+        meta: { ...(activeConversation?.meta ?? {}), preferredModel: nextModel },
+        updated_at: now,
+      })
+      .eq("id", activeConversationId)
+      .select("id, title, updated_at, meta")
+      .single();
+
+    if (updateError) {
+      setError(updateError.message);
+      return;
+    }
+
+    if (data) {
+      upsertConversation(
+        toConversation(
+          data as {
+            id: string;
+            title: string | null;
+            updated_at: string;
+            meta: Record<string, unknown> | null;
+          },
+        ),
+      );
+    }
+  };
+
+  const startRenameConversation = (conversation: Conversation) => {
+    setEditingConversationId(conversation.id);
+    setEditingTitle(conversation.title || "");
+    setError("");
+  };
+
+  const cancelRenameConversation = () => {
+    setEditingConversationId("");
+    setEditingTitle("");
+    setSavingRename(false);
+  };
+
+  const saveRenameConversation = async (conversationId: string) => {
+    const nextTitle = editingTitle.trim();
+    if (!nextTitle) {
+      setError("对话标题不能为空");
+      return;
+    }
+    setSavingRename(true);
+    setError("");
+    try {
+      const target = conversations.find((item) => item.id === conversationId);
+      const { data, error: renameError } = await supabase
+        .from("conversations")
+        .update({
+          title: nextTitle,
+          meta: { ...(target?.meta ?? {}), manuallyRenamed: true },
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", conversationId)
+        .select("id, title, updated_at, meta")
+        .single();
+
+      if (renameError) {
+        throw renameError;
+      }
+
+      if (data) {
+        upsertConversation(
+          toConversation(
+            data as {
+              id: string;
+              title: string | null;
+              updated_at: string;
+              meta: Record<string, unknown> | null;
+            },
+          ),
+        );
+      }
+      cancelRenameConversation();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "重命名失败");
+    } finally {
+      setSavingRename(false);
+    }
+  };
+
+  useEffect(() => {
+    let alive = true;
+
+    const bootstrap = async () => {
+      setInitializing(true);
+      try {
+        const {
+          data: { user },
+          error: userError,
+        } = await supabase.auth.getUser();
+
+        if (userError || !user) {
+          window.location.href = "/login?next=/chat";
+          return;
+        }
+
+        if (!alive) return;
+        setUserId(user.id);
+
+        const { data: vipData } = await supabase.rpc("is_vip");
+        if (alive && vipData) {
+          setRealVip(true);
+        }
+
+        const { data, error: conversationError } = await supabase
+          .from("conversations")
+          .select("id, title, updated_at, meta")
+          .order("updated_at", { ascending: false });
+
+        if (conversationError) throw conversationError;
+
+        const list = ((data ?? []) as Array<{
+          id: string;
+          title: string | null;
+          updated_at: string;
+          meta: Record<string, unknown> | null;
+        }>).map(toConversation);
+
+        if (!alive) return;
+        setConversations(list);
+
+        if (list.length === 0) {
+          await createConversation(user.id, DEFAULT_AI_MODEL);
+          return;
+        }
+
+        const first = list[0];
+        setActiveConversationId(first.id);
+        setModel(getModelFromMeta(first.meta));
+        await loadMessages(first.id);
+      } catch (err) {
+        if (!alive) return;
+        setError(err instanceof Error ? err.message : "加载会话失败");
+      } finally {
+        if (alive) {
+          setInitializing(false);
+        }
+      }
+    };
+
+    void bootstrap();
+
+    return () => {
+      alive = false;
+    };
+  }, [createConversation, loadMessages, supabase]);
+
+  useEffect(() => {
+    const panel = messageListRef.current;
+    if (!panel) return;
+    panel.scrollTop = panel.scrollHeight;
+  }, [messages, loadingMessages, activeConversationId]);
+
+  const activeMessageTitle = activeConversation?.title || NEW_CHAT_TITLE;
+  const report = (activeConversation?.meta?.report as ConversationReport | undefined) ?? null;
+  const reportScore =
+    typeof report?.score === "number" || typeof report?.score === "string"
+      ? report.score
+      : "-";
+  const reportImprovements =
+    typeof report?.improvements === "string" ? report.improvements : "";
+
+  const handleSignOut = async () => {
+    setMessages([]);
+    setConversations([]);
+    setError("");
+    setSigningOut(true);
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // 忽略客户端未配置等错误
+    } finally {
+      setSigningOut(false);
+      window.location.href = "/";
+    }
+  };
+
+  return (
+    <main className="page-shell">
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <h1 className="section-title" style={{ margin: 0 }}>AI 面试官</h1>
+          {hasVipAccess ? (
+            <span className="badge badge-gold">👑 VIP 会员</span>
+          ) : (
+            <span className="badge">普通用户</span>
+          )}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            disabled={signingOut}
+            className="btn btn-secondary"
+            style={{ padding: "8px 12px" }}
+          >
+            {signingOut ? "退出中…" : "退出登录"}
+          </button>
+        </div>
+      </div>
+      <p className="section-desc" style={{ marginBottom: 16 }}>
+        会话与消息已改为 Supabase 持久化，支持在会话维度切换 AI 模型。
+      </p>
+
+      <section className="split-layout">
+        <aside className="surface-card" style={{ padding: 10, minHeight: 520, display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <strong>对话管理</strong>
+            <button type="button" onClick={createNewConversation} className="btn btn-secondary" style={{ padding: "6px 10px" }}>
+              新建
+            </button>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, overflowY: "auto" }}>
+            {initializing ? (
+              <p style={{ opacity: 0.65, fontSize: 14 }}>加载中…</p>
+            ) : conversations.length === 0 ? (
+              <p style={{ opacity: 0.65, fontSize: 14 }}>暂无会话，点击右上角新建。</p>
+            ) : (
+              conversations.map((conversation) => {
+                const isActive = conversation.id === activeConversationId;
+                const isEditing = editingConversationId === conversation.id;
+                return (
+                  <div
+                    key={conversation.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      void switchConversation(conversation);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        void switchConversation(conversation);
+                      }
+                    }}
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 10,
+                      padding: 8,
+                      cursor: "pointer",
+                      background: isActive ? "var(--primary-soft)" : "rgba(255,255,255,0.02)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                      {isEditing ? (
+                        <input
+                          value={editingTitle}
+                          onChange={(event) => setEditingTitle(event.target.value)}
+                          onClick={(event) => event.stopPropagation()}
+                          className="form-control"
+                          style={{ flex: 1, padding: "6px 8px" }}
+                        />
+                      ) : (
+                        <span style={{ fontWeight: isActive ? 600 : 500, lineHeight: 1.4 }}>
+                          {conversation.title || NEW_CHAT_TITLE}
+                        </span>
+                      )}
+                      <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                        {isEditing ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void saveRenameConversation(conversation.id);
+                              }}
+                              disabled={savingRename}
+                              className="btn btn-ghost"
+                              style={{ padding: "4px 6px" }}
+                            >
+                              保存
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                cancelRenameConversation();
+                              }}
+                              disabled={savingRename}
+                              className="btn btn-ghost"
+                              style={{ padding: "4px 6px" }}
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              startRenameConversation(conversation);
+                            }}
+                            className="btn btn-ghost"
+                            style={{ padding: "4px 6px" }}
+                          >
+                            重命名
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void deleteConversation(conversation.id);
+                          }}
+                          className="btn btn-ghost"
+                          style={{ padding: "4px 6px" }}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                    <span style={{ fontSize: 12, opacity: 0.7 }}>
+                      {new Date(conversation.updatedAt).toLocaleString()}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        <div className="surface-card" style={{ padding: 12, minHeight: 520, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <strong>{activeMessageTitle}</strong>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <label htmlFor="ai-model" style={{ fontSize: 14, opacity: 0.8 }}>
+                AI 模型
+              </label>
+              <select
+                id="ai-model"
+                value={model}
+                onChange={(event) => {
+                  void onModelChange(event.target.value as AIModel);
+                }}
+                className="form-control"
+                style={{ width: 180, padding: "8px 10px" }}
+              >
+                {AI_MODELS.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+              <button type="button" onClick={analyzeConversation} disabled={isAnalyzing || messages.length < 2} className="btn" style={{ padding: "8px 10px", background: "rgba(52,211,153,0.16)", borderColor: "rgba(52,211,153,0.5)", color: "var(--success)", fontWeight: 700 }}>
+                {isAnalyzing ? "正在评估..." : "📊 结束面试生成短评"}
+              </button>
+              <button type="button" onClick={clearCurrentMessages} className="btn btn-secondary" style={{ padding: "8px 10px" }}>
+                清空当前对话
+              </button>
+            </div>
+          </div>
+
+          <section
+            ref={messageListRef}
+            style={{
+              border: "1px solid var(--border)",
+              borderRadius: 10,
+              flex: 1,
+              minHeight: 360,
+              maxHeight: 520,
+              padding: 12,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              overflowY: "auto",
+            }}
+          >
+            {report ? (
+              <div style={{ background: "rgba(251,191,36,0.14)", border: "1px solid rgba(251,191,36,0.55)", padding: "12px 16px", borderRadius: 8, marginBottom: 12 }}>
+                <h3 style={{ color: "#fcd34d", fontSize: 16, marginBottom: 8, display: "flex", alignItems: "center", gap: 8 }}>
+                   <span>🎯 最终评估得分:</span> 
+                   <strong style={{ fontSize: 24 }}>{reportScore}</strong> 分
+                </h3>
+                <p style={{ color: "#fef3c7", fontSize: 14, lineHeight: 1.6 }}>{reportImprovements}</p>
+              </div>
+            ) : null}
+            {loadingMessages ? (
+              <p style={{ opacity: 0.65 }}>正在加载会话消息…</p>
+            ) : messages.length === 0 ? (
+              <p style={{ opacity: 0.65 }}>还没有消息，先输入一句话开始聊天。</p>
+            ) : (
+              messages.map((message) => (
+                <div
+                  key={message.id}
+                  style={{
+                    alignSelf: message.role === "user" ? "flex-end" : "flex-start",
+                    maxWidth: "85%",
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: message.role === "user" ? "linear-gradient(135deg, #4f7cff, #3564ef)" : "rgba(255,255,255,0.08)",
+                    color: "var(--text-primary)",
+                    border: message.role === "user" ? "none" : "1px solid var(--border)",
+                    whiteSpace: "pre-wrap",
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {message.content}
+                </div>
+              ))
+            )}
+          </section>
+
+          <form onSubmit={onSubmit} style={{ display: "flex", gap: 8 }}>
+            <input
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="输入你的简历问题，例如：请帮我优化自我介绍"
+              className="form-control"
+              style={{ flex: 1 }}
+            />
+            <button type="submit" disabled={!canSend} className="btn btn-primary" style={{ padding: "10px 16px" }}>
+              {loading ? "发送中..." : "发送"}
+            </button>
+          </form>
+        </div>
+      </section>
+
+      {error ? <p className="status-error" style={{ marginTop: 10 }}>{error}</p> : null}
+    </main>
+  );
+}
