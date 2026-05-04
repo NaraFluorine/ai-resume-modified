@@ -1,8 +1,21 @@
 import { NextResponse } from "next/server";
 import { DEFAULT_AI_MODEL, isAIModel } from "@/lib/chat/models";
-import { INTERVIEWER_SYSTEM_PROMPT } from "@/lib/chat/prompts";
+import { INTERVIEWER_SYSTEM_PROMPT, JD_INTERVIEW_SUPPLEMENT } from "@/lib/chat/prompts";
+import { resolveJdText, resolveResumeText } from "@/lib/chat/resolve-interview-context";
 import { QUESTION_BANK } from "@/lib/questions/bank";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+
+function buildInterviewSystemContent(resumeText?: string, jdText?: string) {
+  const parts: string[] = [INTERVIEWER_SYSTEM_PROMPT];
+  if (resumeText) {
+    parts.push(`【候选人简历上下文】\n${resumeText}`);
+  }
+  if (jdText) {
+    parts.push(`${JD_INTERVIEW_SUPPLEMENT}\n\n【目标岗位 JD】\n${jdText}`);
+  }
+  parts.push(QUESTION_BANK);
+  return parts.join("\n\n");
+}
 
 type Message = {
   role: "user" | "assistant";
@@ -50,29 +63,32 @@ export async function POST(req: Request) {
       }
     }
 
-    const body = (await req.json()) as { messages?: Message[]; model?: string; resumeText?: string };
+    const body = (await req.json()) as {
+      messages?: Message[];
+      model?: string;
+      resumeText?: string;
+      resumeId?: string | null;
+      jobDescriptionId?: string | null;
+    };
     const messages = Array.isArray(body.messages) ? body.messages : [];
     if (messages.length === 0) {
       return NextResponse.json({ error: "消息不能为空" }, { status: 400 });
     }
 
-    let resumeText = body.resumeText;
-    if (!resumeText) {
-      const { data: profile } = await supabase.from("profiles").select("default_resume_id").eq("id", user.id).single();
-      let targetId = profile?.default_resume_id;
-
-      if (!targetId) {
-        const { data: latest } = await supabase.from("resumes").select("id").eq("user_id", user.id).order("created_at", { ascending: false }).limit(1).single();
-        if (latest) targetId = latest.id;
-      }
-
-      if (targetId) {
-        const { data: resume } = await supabase.from("resumes").select("extracted_text").eq("id", targetId).single();
-        if (resume?.extracted_text) {
-          resumeText = resume.extracted_text;
-        }
-      }
+    const resumeResult = await resolveResumeText(supabase, user.id, {
+      resumeId: body.resumeId,
+      resumeText: body.resumeText,
+    });
+    if (resumeResult.error && resumeResult.status) {
+      return NextResponse.json({ error: resumeResult.error }, { status: resumeResult.status });
     }
+
+    const jdResult = await resolveJdText(supabase, user.id, body.jobDescriptionId);
+    if (jdResult.error && jdResult.status) {
+      return NextResponse.json({ error: jdResult.error }, { status: jdResult.status });
+    }
+
+    const systemContent = buildInterviewSystemContent(resumeResult.resumeText, jdResult.jdText);
     const model = body.model && isAIModel(body.model) ? body.model : DEFAULT_AI_MODEL;
     if (!isAIModel(model)) {
       return NextResponse.json(
@@ -106,9 +122,7 @@ export async function POST(req: Request) {
         messages: [
           {
             role: "system",
-            content: resumeText
-              ? `${INTERVIEWER_SYSTEM_PROMPT}\n\n【候选人简历上下文】\n${resumeText}\n\n${QUESTION_BANK}`
-              : `${INTERVIEWER_SYSTEM_PROMPT}\n\n${QUESTION_BANK}`,
+            content: systemContent,
           },
           ...messages,
         ],

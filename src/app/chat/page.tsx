@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { useDemoVip } from "@/lib/demo-vip";
 import {
@@ -39,6 +40,14 @@ function getModelFromMeta(meta: Record<string, unknown> | null | undefined) {
     ? value
     : DEFAULT_AI_MODEL;
 }
+
+function metaUuidString(meta: Record<string, unknown> | null | undefined, key: string) {
+  const value = meta?.[key];
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : "";
+}
+
+type ResumePick = { id: string; title: string };
+type JobDescriptionPick = { id: string; title: string };
 
 function buildConversationTitle(text: string) {
   const normalized = text.replace(/\s+/g, " ").trim();
@@ -98,12 +107,34 @@ export default function ChatPage() {
   const [realVip, setRealVip] = useState(false);
   const { demoVipEnabled } = useDemoVip();
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [resumeList, setResumeList] = useState<ResumePick[]>([]);
+  const [jdList, setJdList] = useState<JobDescriptionPick[]>([]);
+  const [selectedResumeId, setSelectedResumeId] = useState("");
+  const [selectedJobDescriptionId, setSelectedJobDescriptionId] = useState("");
   const hasVipAccess = realVip || demoVipEnabled;
 
   const activeConversation = useMemo(
     () => conversations.find((item) => item.id === activeConversationId) ?? null,
     [activeConversationId, conversations],
   );
+
+  const resumeSelectOptions = useMemo(() => {
+    const ids = new Set(resumeList.map((r) => r.id));
+    const orphan = metaUuidString(activeConversation?.meta, "chatResumeId");
+    if (orphan && !ids.has(orphan)) {
+      return [{ id: orphan, title: "（已删除或不可见）" }, ...resumeList];
+    }
+    return resumeList;
+  }, [activeConversation?.meta, resumeList]);
+
+  const jdSelectOptions = useMemo(() => {
+    const ids = new Set(jdList.map((j) => j.id));
+    const orphan = metaUuidString(activeConversation?.meta, "chatJobDescriptionId");
+    if (orphan && !ids.has(orphan)) {
+      return [{ id: orphan, title: "（已删除或不可见）" }, ...jdList];
+    }
+    return jdList;
+  }, [activeConversation?.meta, jdList]);
 
   const canSend = useMemo(
     () =>
@@ -154,40 +185,56 @@ export default function ChatPage() {
     }
   }, [supabase]);
 
-  const createConversation = useCallback(async (uid: string, nextModel: AIModel) => {
-    const now = new Date().toISOString();
-    const { data, error: createError } = await supabase
-      .from("conversations")
-      .insert({
-        user_id: uid,
-        title: NEW_CHAT_TITLE,
-        meta: { preferredModel: nextModel },
-        updated_at: now,
-      })
-      .select("id, title, updated_at, meta")
-      .single();
+  const createConversation = useCallback(
+    async (
+      uid: string,
+      nextModel: AIModel,
+      context?: { resumeId: string; jobDescriptionId: string },
+    ) => {
+      const now = new Date().toISOString();
+      const meta: Record<string, unknown> = { preferredModel: nextModel };
+      if (context) {
+        meta.chatResumeId = context.resumeId.trim() || null;
+        meta.chatJobDescriptionId = context.jobDescriptionId.trim() || null;
+      }
+      const { data, error: createError } = await supabase
+        .from("conversations")
+        .insert({
+          user_id: uid,
+          title: NEW_CHAT_TITLE,
+          meta,
+          updated_at: now,
+        })
+        .select("id, title, updated_at, meta")
+        .single();
 
-    if (createError) throw createError;
+      if (createError) throw createError;
 
-    const conversation = toConversation(
-      data as {
-        id: string;
-        title: string | null;
-        updated_at: string;
-        meta: Record<string, unknown> | null;
-      },
-    );
-    upsertConversation(conversation);
-    setActiveConversationId(conversation.id);
-    setMessages([]);
-    setModel(getModelFromMeta(conversation.meta));
-    return conversation;
-  }, [supabase, upsertConversation]);
+      const conversation = toConversation(
+        data as {
+          id: string;
+          title: string | null;
+          updated_at: string;
+          meta: Record<string, unknown> | null;
+        },
+      );
+      upsertConversation(conversation);
+      setActiveConversationId(conversation.id);
+      setMessages([]);
+      setModel(getModelFromMeta(conversation.meta));
+      setSelectedResumeId(metaUuidString(conversation.meta, "chatResumeId"));
+      setSelectedJobDescriptionId(metaUuidString(conversation.meta, "chatJobDescriptionId"));
+      return conversation;
+    },
+    [supabase, upsertConversation],
+  );
 
   const switchConversation = useCallback(async (conversation: Conversation) => {
     setError("");
     setActiveConversationId(conversation.id);
     setModel(getModelFromMeta(conversation.meta));
+    setSelectedResumeId(metaUuidString(conversation.meta, "chatResumeId"));
+    setSelectedJobDescriptionId(metaUuidString(conversation.meta, "chatJobDescriptionId"));
     await loadMessages(conversation.id);
   }, [loadMessages]);
 
@@ -268,13 +315,24 @@ export default function ChatPage() {
         );
       }
 
+      const chatPayload: Record<string, unknown> = {
+        messages: nextRequestMessages,
+        model,
+      };
+      if (selectedResumeId.trim()) {
+        chatPayload.resumeId = selectedResumeId.trim();
+      }
+      if (selectedJobDescriptionId.trim()) {
+        chatPayload.jobDescriptionId = selectedJobDescriptionId.trim();
+      }
+
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-demo-vip": demoVipEnabled ? "1" : "0",
         },
-        body: JSON.stringify({ messages: nextRequestMessages, model }),
+        body: JSON.stringify(chatPayload),
       });
 
       const data = (await response.json()) as { reply?: string; error?: string };
@@ -343,7 +401,10 @@ export default function ChatPage() {
     if (!userId) return;
     setError("");
     try {
-      await createConversation(userId, model);
+      await createConversation(userId, model, {
+        resumeId: selectedResumeId,
+        jobDescriptionId: selectedJobDescriptionId,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建会话失败");
     }
@@ -424,10 +485,18 @@ export default function ChatPage() {
     setError("");
     setIsAnalyzing(true);
     try {
+      const analyzePayload: Record<string, unknown> = { messages, model };
+      if (selectedResumeId.trim()) {
+        analyzePayload.resumeId = selectedResumeId.trim();
+      }
+      if (selectedJobDescriptionId.trim()) {
+        analyzePayload.jobDescriptionId = selectedJobDescriptionId.trim();
+      }
+
       const res = await fetch("/api/chat/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages, model }),
+        body: JSON.stringify(analyzePayload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "生成报告失败");
@@ -496,6 +565,45 @@ export default function ChatPage() {
       );
     }
   };
+
+  const persistChatContextMeta = useCallback(
+    async (nextResumeId: string, nextJobDescriptionId: string) => {
+      if (!activeConversationId) return;
+      const now = new Date().toISOString();
+      const { data, error: updateError } = await supabase
+        .from("conversations")
+        .update({
+          meta: {
+            ...(activeConversation?.meta ?? {}),
+            chatResumeId: nextResumeId.trim() || null,
+            chatJobDescriptionId: nextJobDescriptionId.trim() || null,
+          },
+          updated_at: now,
+        })
+        .eq("id", activeConversationId)
+        .select("id, title, updated_at, meta")
+        .single();
+
+      if (updateError) {
+        setError(updateError.message);
+        return;
+      }
+
+      if (data) {
+        upsertConversation(
+          toConversation(
+            data as {
+              id: string;
+              title: string | null;
+              updated_at: string;
+              meta: Record<string, unknown> | null;
+            },
+          ),
+        );
+      }
+    },
+    [activeConversation?.meta, activeConversationId, supabase, upsertConversation],
+  );
 
   const startRenameConversation = (conversation: Conversation) => {
     setEditingConversationId(conversation.id);
@@ -578,14 +686,47 @@ export default function ChatPage() {
           setRealVip(true);
         }
 
-        const { data, error: conversationError } = await supabase
-          .from("conversations")
-          .select("id, title, updated_at, meta")
-          .order("updated_at", { ascending: false });
+        const [
+          { data: convData, error: conversationError },
+          { data: resumeData, error: resumeError },
+          { data: jdData, error: jdError },
+        ] = await Promise.all([
+          supabase
+            .from("conversations")
+            .select("id, title, updated_at, meta")
+            .order("updated_at", { ascending: false }),
+          supabase
+            .from("resumes")
+            .select("id, title, created_at")
+            .eq("user_id", user.id)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("job_descriptions")
+            .select("id, title, updated_at")
+            .eq("user_id", user.id)
+            .order("updated_at", { ascending: false }),
+        ]);
 
         if (conversationError) throw conversationError;
+        if (resumeError) throw resumeError;
+        if (jdError) throw jdError;
 
-        const list = ((data ?? []) as Array<{
+        const resumesMapped = ((resumeData ?? []) as Array<{ id: string; title: string | null }>).map(
+          (row) => ({
+            id: row.id,
+            title: row.title?.trim() || "未命名简历",
+          }),
+        );
+        const jdMapped = ((jdData ?? []) as Array<{ id: string; title: string | null }>).map((row) => ({
+          id: row.id,
+          title: row.title?.trim() || "未命名 JD",
+        }));
+
+        if (!alive) return;
+        setResumeList(resumesMapped);
+        setJdList(jdMapped);
+
+        const list = ((convData ?? []) as Array<{
           id: string;
           title: string | null;
           updated_at: string;
@@ -603,6 +744,8 @@ export default function ChatPage() {
         const first = list[0];
         setActiveConversationId(first.id);
         setModel(getModelFromMeta(first.meta));
+        setSelectedResumeId(metaUuidString(first.meta, "chatResumeId"));
+        setSelectedJobDescriptionId(metaUuidString(first.meta, "chatJobDescriptionId"));
         await loadMessages(first.id);
       } catch (err) {
         if (!alive) return;
@@ -827,6 +970,70 @@ export default function ChatPage() {
                 清空当前对话
               </button>
             </div>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 10,
+              alignItems: "center",
+              fontSize: 13,
+              paddingTop: 4,
+              borderTop: "1px solid var(--border)",
+            }}
+          >
+            <span style={{ opacity: 0.75, whiteSpace: "nowrap" }}>本会话上下文</span>
+            <label htmlFor="chat-resume" style={{ opacity: 0.8 }}>
+              简历
+            </label>
+            <select
+              id="chat-resume"
+              value={selectedResumeId}
+              disabled={initializing || !activeConversationId}
+              onChange={(event) => {
+                const value = event.target.value;
+                setSelectedResumeId(value);
+                void persistChatContextMeta(value, selectedJobDescriptionId);
+              }}
+              className="form-control"
+              style={{ minWidth: 200, maxWidth: 280, padding: "6px 8px" }}
+            >
+              <option value="">默认（个人设置 / 最新简历）</option>
+              {resumeSelectOptions.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title}
+                </option>
+              ))}
+            </select>
+            <label htmlFor="chat-jd" style={{ opacity: 0.8 }}>
+              岗位 JD
+            </label>
+            <select
+              id="chat-jd"
+              value={selectedJobDescriptionId}
+              disabled={initializing || !activeConversationId}
+              onChange={(event) => {
+                const value = event.target.value;
+                setSelectedJobDescriptionId(value);
+                void persistChatContextMeta(selectedResumeId, value);
+              }}
+              className="form-control"
+              style={{ minWidth: 200, maxWidth: 280, padding: "6px 8px" }}
+            >
+              <option value="">不附带 JD</option>
+              {jdSelectOptions.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title}
+                </option>
+              ))}
+            </select>
+            <Link href="/resume" className="btn btn-secondary" style={{ padding: "6px 10px", fontSize: 13 }}>
+              管理简历
+            </Link>
+            <Link href="/jd" className="btn btn-secondary" style={{ padding: "6px 10px", fontSize: 13 }}>
+              管理 JD
+            </Link>
           </div>
 
           <section

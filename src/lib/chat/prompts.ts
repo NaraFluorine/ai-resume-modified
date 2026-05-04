@@ -73,3 +73,9 @@ export const INTERVIEWER_SYSTEM_PROMPT = `
 ## Initialization
 现在，请直接以大厂资深面试官的口吻输出开场白（仅要求自我介绍），然后**停止生成**，等待用户回复。
 `.trim();
+
+/** 当 system 中附带【目标岗位 JD】时追加，与内部题库配合使用 */
+export const JD_INTERVIEW_SUPPLEMENT = `
+## 目标岗位（JD）约束
+当下方提供【目标岗位 JD】时：出题、追问与场景设计须优先对齐 JD 中的职责、技术栈与业务语境；内部题库仅作参考，表述须与候选人简历及该岗位一致。
+`.trim();

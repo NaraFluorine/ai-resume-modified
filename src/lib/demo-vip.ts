@@ -24,8 +24,15 @@ function writeDemoVipEnabled(enabled: boolean) {
 }
 
 export function useDemoVip() {
-  const [demoVipEnabled, setDemoVipEnabledState] = useState(readDemoVipEnabled);
-  const demoVipEnabledRef = useRef(demoVipEnabled);
+  // 必须与 SSR 首帧一致（服务端无 localStorage），否则会 hydration mismatch
+  const [demoVipEnabled, setDemoVipEnabledState] = useState(false);
+  const demoVipEnabledRef = useRef(false);
+
+  useEffect(() => {
+    const fromStorage = readDemoVipEnabled();
+    demoVipEnabledRef.current = fromStorage;
+    setDemoVipEnabledState(fromStorage);
+  }, []);
 
   useEffect(() => {
     demoVipEnabledRef.current = demoVipEnabled;
