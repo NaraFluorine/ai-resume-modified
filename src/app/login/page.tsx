@@ -100,7 +100,7 @@ function LoginForm() {
       <section className="surface-card" style={{ padding: 24 }}>
         <h1 style={{ fontSize: 28, marginBottom: 8 }}>登录</h1>
         <p className="section-desc" style={{ marginBottom: 24 }}>
-          使用 Supabase 邮箱登录，支持密码与魔法链接。
+          用邮箱登录，一分钟内就能开始你的下一场面试演练。
         </p>
 
       <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
@@ -114,10 +114,10 @@ function LoginForm() {
           style={{
             flex: 1,
             padding: "10px 12px",
-            borderRadius: 8,
+            borderRadius: 2,
             border: "1px solid var(--border)",
             cursor: "pointer",
-            background: mode === "password" ? "var(--primary-soft)" : "transparent",
+            background: mode === "password" ? "var(--primary-soft)" : "var(--bg-elevated)",
             fontWeight: mode === "password" ? 600 : 400,
             color: "var(--text-primary)",
           }}
@@ -134,10 +134,10 @@ function LoginForm() {
           style={{
             flex: 1,
             padding: "10px 12px",
-            borderRadius: 8,
+            borderRadius: 2,
             border: "1px solid var(--border)",
             cursor: "pointer",
-            background: mode === "magic" ? "var(--primary-soft)" : "transparent",
+            background: mode === "magic" ? "var(--primary-soft)" : "var(--bg-elevated)",
             fontWeight: mode === "magic" ? 600 : 400,
             color: "var(--text-primary)",
           }}

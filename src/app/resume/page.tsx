@@ -199,11 +199,7 @@ export default function ResumePage() {
       await loadResumes();
       const createdId = (insertedResume as { id: string }).id;
       setActiveResumeId(createdId);
-      setSuccess(
-        `上传并解析成功（${parseData.provider || "provider"} / ${
-          parseData.model || "model"
-        }）`,
-      );
+      setSuccess("简历已上传并整理完成。");
       setFile(null);
       setTitle("");
     } catch (err) {
@@ -253,7 +249,7 @@ export default function ResumePage() {
       </div>
 
       <p className="section-desc" style={{ marginBottom: 16 }}>
-        上传简历后会调用智谱 Lite 文件解析并输出 Markdown 文本，随后持久化到 Supabase。
+        上传你的简历（PDF / Word / 纯文本均可），系统会帮你整理出干净的版本，方便后面匹配岗位、模拟面试和生成短评。
       </p>
 
       <section className="split-layout-wide">
@@ -301,10 +297,10 @@ export default function ResumePage() {
                   style={{
                     textAlign: "left",
                     border: "1px solid var(--border)",
-                    borderRadius: 10,
+                    borderRadius: 2,
                     padding: 8,
                     cursor: "pointer",
-                    background: item.id === activeResumeId ? "var(--primary-soft)" : "rgba(255,255,255,0.02)",
+                    background: item.id === activeResumeId ? "var(--primary-soft)" : "var(--bg-elevated)",
                     color: "var(--text-primary)",
                   }}
                 >
@@ -357,12 +353,12 @@ export default function ResumePage() {
                     marginTop: 8,
                     width: "100%",
                     minHeight: 420,
-                    borderRadius: 8,
+                    borderRadius: 4,
                     border: "1px solid var(--border)",
                     padding: 10,
-                    background: "rgba(8,12,25,0.6)",
+                    background: "var(--bg-muted)",
                     color: "var(--text-primary)",
-                    lineHeight: 1.5,
+                    lineHeight: 1.6,
                   }}
                 />
               </div>

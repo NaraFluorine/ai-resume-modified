@@ -40,7 +40,7 @@ export default function HomePage() {
           用 AI 评审简历，看清匹配度与提升空间
         </h1>
         <p className="section-desc" style={{ fontSize: 18, maxWidth: 640 }}>
-          登录后可使用对话助手；后续将支持简历上传、与 JD 匹配、出题巩固、润色与排行榜等功能。
+          上传你的简历，挑一个心仪岗位，让 AI 面试官给你来一场真刀真枪的演练，结束后告诉你差在哪、还能怎么补。
         </p>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginTop: 28 }}>
           <Link href="/login" className="btn btn-primary" style={{ padding: "12px 22px", fontWeight: 600 }}>
@@ -91,7 +91,7 @@ export default function HomePage() {
           fontSize: 14,
         }}
       >
-        <p>使用邮箱登录即可开始。数据存储于 Supabase，暗色主题适配系统偏好。</p>
+        <p>邮箱注册即可开始。你的简历内容只对你自己可见。</p>
       </footer>
     </main>
   );

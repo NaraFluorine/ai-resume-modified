@@ -85,7 +85,7 @@ export async function POST(req: Request) {
 
 {
   "score": 0-100, // 候选人的综合得分
-  "improvements": "你的评价与改进建议（指出候选人的技术薄弱点、项目亮点，并给出具体建议，不超过150字）"
+  "improvements": "用一到三句口语化的大白话给出你的评价与改进建议（点出技术薄弱点、项目亮点，并给具体建议，不超过 150 字）。注意：improvements 字段的字符串内容也必须是纯文本，不能出现任何 Markdown 符号（不要用 - / * / # / ** / 反引号 / 列表 / 标题 / 加粗），就像面试官当面跟人讲话那样自然说出来。"
 }
 ${resumeBlock}${jdBlock}
 

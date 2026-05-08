@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { DEFAULT_AI_MODEL, isAIModel } from "@/lib/chat/models";
 import { INTERVIEWER_SYSTEM_PROMPT, JD_INTERVIEW_SUPPLEMENT } from "@/lib/chat/prompts";
+import {
+  assertConversationOwnedByUser,
+  buildRequestTimingPromptBlock,
+  fetchRecentUserMessageTimes,
+} from "@/lib/chat/request-timing";
 import { resolveJdText, resolveResumeText } from "@/lib/chat/resolve-interview-context";
+import { buildRagQueryText, embedTextZhipu } from "@/lib/embeddings/zhipu";
 import { QUESTION_BANK } from "@/lib/questions/bank";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
@@ -21,6 +27,27 @@ type Message = {
   role: "user" | "assistant";
   content: string;
 };
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null;
+}
+
+function formatInterviewCorpusRagBlock(rows: unknown[]): string | null {
+  const blocks: string[] = [];
+  for (const row of rows) {
+    if (!isRecord(row)) continue;
+    const body = typeof row.body === "string" ? row.body : "";
+    const st = typeof row.source_type === "string" ? row.source_type : "资料";
+    if (!body.trim()) continue;
+    blocks.push(`### [${blocks.length + 1}] ${st}\n${body.trim()}`);
+  }
+  if (blocks.length === 0) return null;
+  return [
+    "【参考资料（向量检索，仅供出题参考；请改写为单问，勿整段照读）】",
+    "",
+    blocks.join("\n\n---\n\n"),
+  ].join("\n");
+}
 
 export async function POST(req: Request) {
 
@@ -69,10 +96,22 @@ export async function POST(req: Request) {
       resumeText?: string;
       resumeId?: string | null;
       jobDescriptionId?: string | null;
+      conversationId?: string | null;
     };
     const messages = Array.isArray(body.messages) ? body.messages : [];
     if (messages.length === 0) {
       return NextResponse.json({ error: "消息不能为空" }, { status: 400 });
+    }
+
+    const conversationId =
+      typeof body.conversationId === "string" ? body.conversationId.trim() : "";
+    if (!conversationId) {
+      return NextResponse.json({ error: "缺少 conversationId" }, { status: 400 });
+    }
+
+    const convGate = await assertConversationOwnedByUser(supabase, user.id, conversationId);
+    if (!convGate.ok) {
+      return NextResponse.json({ error: convGate.error }, { status: convGate.status });
     }
 
     const resumeResult = await resolveResumeText(supabase, user.id, {
@@ -88,7 +127,41 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: jdResult.error }, { status: jdResult.status });
     }
 
-    const systemContent = buildInterviewSystemContent(resumeResult.resumeText, jdResult.jdText);
+    const requestTimeIso = new Date().toISOString();
+    const { previousUserMessageAt } = await fetchRecentUserMessageTimes(supabase, conversationId);
+    const timingBlock = buildRequestTimingPromptBlock({
+      requestTimeIso,
+      previousUserMessageAt,
+    });
+
+    const lastUserMessage = [...messages].reverse().find((m) => m.role === "user");
+    const lastUserContent = lastUserMessage?.content?.trim() ?? "";
+
+    let ragBlock = "";
+    const ragQuery = buildRagQueryText({
+      lastUserContent,
+      resumeText: resumeResult.resumeText ?? undefined,
+      jdText: jdResult.jdText ?? undefined,
+    });
+    const queryEmbedding = await embedTextZhipu(ragQuery);
+    if (queryEmbedding) {
+      const { data: matches, error: rpcError } = await supabase.rpc("match_interview_corpus", {
+        query_embedding: queryEmbedding,
+        match_count: 6,
+      });
+      if (rpcError) {
+        console.warn("match_interview_corpus", rpcError.message);
+      } else if (Array.isArray(matches)) {
+        const formatted = formatInterviewCorpusRagBlock(matches);
+        if (formatted) ragBlock = formatted;
+      }
+    }
+
+    let systemContent = buildInterviewSystemContent(resumeResult.resumeText, jdResult.jdText);
+    systemContent += `\n\n${timingBlock}`;
+    if (ragBlock) {
+      systemContent += `\n\n${ragBlock}`;
+    }
     const model = body.model && isAIModel(body.model) ? body.model : DEFAULT_AI_MODEL;
     if (!isAIModel(model)) {
       return NextResponse.json(

@@ -227,10 +227,10 @@ export default function JDPage() {
                     style={{
                       textAlign: "left",
                       border: "1px solid var(--border)",
-                      borderRadius: 10,
+                      borderRadius: 2,
                       padding: 8,
                       cursor: "pointer",
-                      background: item.id === activeId ? "var(--primary-soft)" : "rgba(255,255,255,0.02)",
+                      background: item.id === activeId ? "var(--primary-soft)" : "var(--bg-elevated)",
                       color: "var(--text-primary)",
                     }}
                   >

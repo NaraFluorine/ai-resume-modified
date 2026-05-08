@@ -318,6 +318,7 @@ export default function ChatPage() {
       const chatPayload: Record<string, unknown> = {
         messages: nextRequestMessages,
         model,
+        conversationId: activeConversationId,
       };
       if (selectedResumeId.trim()) {
         chatPayload.resumeId = selectedResumeId.trim();
@@ -818,7 +819,7 @@ export default function ChatPage() {
         </div>
       </div>
       <p className="section-desc" style={{ marginBottom: 16 }}>
-        会话与消息已改为 Supabase 持久化，支持在会话维度切换 AI 模型。
+        像真实面试一样一问一答。先选好你要冲的岗位和对应简历，再开始对话；觉得差不多了就点「结束面试，生成短评」，听听一位大厂面试官给你的真实反馈。
       </p>
 
       <section className="split-layout">
@@ -854,10 +855,10 @@ export default function ChatPage() {
                     }}
                     style={{
                       border: "1px solid var(--border)",
-                      borderRadius: 10,
+                      borderRadius: 2,
                       padding: 8,
                       cursor: "pointer",
-                      background: isActive ? "var(--primary-soft)" : "rgba(255,255,255,0.02)",
+                      background: isActive ? "var(--primary-soft)" : "var(--bg-elevated)",
                       display: "flex",
                       flexDirection: "column",
                       gap: 8,
@@ -963,8 +964,8 @@ export default function ChatPage() {
                   </option>
                 ))}
               </select>
-              <button type="button" onClick={analyzeConversation} disabled={isAnalyzing || messages.length < 2} className="btn" style={{ padding: "8px 10px", background: "rgba(52,211,153,0.16)", borderColor: "rgba(52,211,153,0.5)", color: "var(--success)", fontWeight: 700 }}>
-                {isAnalyzing ? "正在评估..." : "📊 结束面试生成短评"}
+              <button type="button" onClick={analyzeConversation} disabled={isAnalyzing || messages.length < 2} className="btn" style={{ padding: "8px 10px", background: "#e6f4ee", borderColor: "#9bcdb6", color: "var(--success)", fontWeight: 600 }}>
+                {isAnalyzing ? "正在评估..." : "结束面试，生成短评"}
               </button>
               <button type="button" onClick={clearCurrentMessages} className="btn btn-secondary" style={{ padding: "8px 10px" }}>
                 清空当前对话
@@ -1040,7 +1041,7 @@ export default function ChatPage() {
             ref={messageListRef}
             style={{
               border: "1px solid var(--border)",
-              borderRadius: 10,
+              borderRadius: 4,
               flex: 1,
               minHeight: 360,
               maxHeight: 520,
@@ -1049,15 +1050,16 @@ export default function ChatPage() {
               flexDirection: "column",
               gap: 10,
               overflowY: "auto",
+              background: "var(--bg-muted)",
             }}
           >
             {report ? (
-              <div style={{ background: "rgba(251,191,36,0.14)", border: "1px solid rgba(251,191,36,0.55)", padding: "12px 16px", borderRadius: 8, marginBottom: 12 }}>
-                <h3 style={{ color: "#fcd34d", fontSize: 16, marginBottom: 8, display: "flex", alignItems: "center", gap: 8 }}>
-                   <span>🎯 最终评估得分:</span> 
+              <div style={{ background: "#fff7e0", border: "1px solid #e0b94a", padding: "12px 16px", borderRadius: 4, marginBottom: 12 }}>
+                <h3 style={{ color: "#8a6300", fontSize: 16, marginBottom: 8, display: "flex", alignItems: "center", gap: 8 }}>
+                   <span>最终评估得分：</span>
                    <strong style={{ fontSize: 24 }}>{reportScore}</strong> 分
                 </h3>
-                <p style={{ color: "#fef3c7", fontSize: 14, lineHeight: 1.6 }}>{reportImprovements}</p>
+                <p style={{ color: "#5b4400", fontSize: 14, lineHeight: 1.6 }}>{reportImprovements}</p>
               </div>
             ) : null}
             {loadingMessages ? (
@@ -1072,12 +1074,12 @@ export default function ChatPage() {
                     alignSelf: message.role === "user" ? "flex-end" : "flex-start",
                     maxWidth: "85%",
                     padding: "10px 12px",
-                    borderRadius: 10,
-                    background: message.role === "user" ? "linear-gradient(135deg, #4f7cff, #3564ef)" : "rgba(255,255,255,0.08)",
-                    color: "var(--text-primary)",
-                    border: message.role === "user" ? "none" : "1px solid var(--border)",
+                    borderRadius: 4,
+                    background: message.role === "user" ? "var(--primary)" : "var(--bg-elevated)",
+                    color: message.role === "user" ? "#ffffff" : "var(--text-primary)",
+                    border: message.role === "user" ? "1px solid var(--primary)" : "1px solid var(--border)",
                     whiteSpace: "pre-wrap",
-                    lineHeight: 1.5,
+                    lineHeight: 1.6,
                   }}
                 >
                   {message.content}
